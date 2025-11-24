@@ -1,0 +1,143 @@
+version: "3.9"
+
+services:
+  config-init:
+    image: ghcr.io/theupsider/synapse-config-init:latest
+    container_name: synapse-config-init
+    restart: "no"
+    env_file:
+      - .env
+      - stack.env
+    environment:
+      - UID=991
+      - GID=991
+    volumes:
+      - synapse-data:/data
+      - element-call-config:/element-config
+      - livekit-config:/livekit
+      - wellknown-data:/wellknown
+
+  synapse-db:
+    image: postgres:15-alpine
+    container_name: synapse-db
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - POSTGRES_USER=synapse
+      - POSTGRES_DB=synapse
+      - POSTGRES_INITDB_ARGS=--encoding=UTF-8 --lc-collate=C --lc-ctype=C
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - synapse-internal
+
+  synapse:
+    image: matrixdotorg/synapse:latest
+    container_name: synapse
+    restart: unless-stopped
+    depends_on:
+      config-init:
+        condition: service_completed_successfully
+      synapse-db:
+        condition: service_started
+    env_file:
+      - .env
+    environment:
+      - SYNAPSE_CONFIG_PATH=/data/homeserver.yaml
+      - UID=991
+      - GID=991
+      - TZ=Europe/Berlin
+    volumes:
+      - synapse-data:/data
+    networks:
+      - traefik_default
+      - synapse-internal
+    labels:
+      traefik.enable: "true"
+      # Add additional Traefik routing labels as needed
+
+  element-call:
+    image: ghcr.io/element-hq/element-call:latest
+    container_name: element-call
+    restart: unless-stopped
+    depends_on:
+      config-init:
+        condition: service_completed_successfully
+    volumes:
+      - element-call-config:/app/config.json:ro
+    networks:
+      - traefik_default
+    labels:
+      traefik.enable: "true"
+      # Add additional Traefik routing labels as needed
+
+  livekit:
+    image: livekit/livekit-server:latest
+    container_name: livekit
+    restart: unless-stopped
+    command: ["--config", "/livekit/config.yaml"]
+    env_file:
+      - .env
+    volumes:
+      - livekit-config:/livekit
+    depends_on:
+      config-init:
+        condition: service_completed_successfully
+    networks:
+      - traefik_default
+    ports:
+      - "7881:7881/tcp"
+      - "50100-50200:50100-50200/udp"
+    labels:
+      traefik.enable: "true"
+      # Add additional Traefik routing labels as needed
+
+  livekit-jwt:
+    image: ghcr.io/element-hq/lk-jwt-service:latest
+    container_name: livekit-jwt
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - LIVEKIT_JWT_BIND=:8080
+      - LIVEKIT_URL=wss://rtc.${SERVER_NAME}/livekit/sfu
+      - LIVEKIT_KEY=${LIVEKIT_API_KEY}
+      - LIVEKIT_SECRET=${LIVEKIT_API_SECRET}
+      - LIVEKIT_FULL_ACCESS_HOMESERVERS=${SERVER_NAME}
+    depends_on:
+      config-init:
+        condition: service_completed_successfully
+    networks:
+      - traefik_default
+    labels:
+      traefik.enable: "true"
+      # Add additional Traefik routing labels as needed
+
+  wellknown:
+    image: nginx:alpine
+    container_name: synapse-wellknown
+    restart: unless-stopped
+    depends_on:
+      config-init:
+        condition: service_completed_successfully
+    volumes:
+      - wellknown-data:/usr/share/nginx/html/.well-known:ro
+    networks:
+      - traefik_default
+    labels:
+      traefik.enable: "true"
+      # Add additional Traefik routing labels as needed
+
+volumes:
+  synapse-data:
+  element-call-config:
+  livekit-config:
+  wellknown-data:
+  postgres-data:
+
+networks:
+  traefik_default:
+    external: true
+  synapse-internal:
+    internal: true
